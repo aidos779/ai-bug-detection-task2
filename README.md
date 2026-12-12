@@ -43,6 +43,15 @@ NB flagged both negative division-by-zero fixtures. Both detectors classified al
 
 ## Reproduce the Task 3 analysis
 
+### Quick One-Command Reproduction (Windows, macOS, Linux)
+
+To run the full verification pipeline (all 13 unit/reproducibility tests, saved model replay, summary CSV recomputation, and figure regeneration) in a single step:
+
+```bash
+pip install -r requirements-task3.txt
+python reproduce.py
+```
+
 From the repository root on macOS or Linux, use Python 3.12 (tested with 3.12.10). The installed analysis packages are separate from the standard-library Task 2 benchmark.
 
 ```bash
