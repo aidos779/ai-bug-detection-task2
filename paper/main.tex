@@ -1,0 +1,268 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\newcolumntype{C}{>{\centering\arraybackslash}X}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+
+\begin{document}
+
+\title{Evaluating Lexical Learning Against Deterministic AST Rules for Python Bug Detection: A Reproducible Benchmark}
+
+\author{
+\IEEEauthorblockN{Aidos Baltabay and Yerkebulan Bissen}
+\IEEEauthorblockA{\textit{Department of Digital Engineering} \\
+Almaty, Kazakhstan \\
+Repository: \url{https://github.com/aidos779/ai-bug-detection-task2}}
+}
+
+\maketitle
+
+\begin{abstract}
+Artificial intelligence (AI) models have achieved high accuracy on curated bug-detection benchmarks, yet recent empirical re-evaluations indicate substantial performance degradation when evaluated under realistic project constraints. To examine the trade-offs between deterministic structural analysis and lightweight statistical learning under strict resource guardrails, this study presents a containerized, reproducible pilot benchmark comparing a fixed Abstract Syntax Tree (AST) rule analyzer against a Multinomial Naive Bayes (NB) lexical classifier on Python source code. Our investigation targets two concrete defect families: literal division by zero and unintended state sharing via mutable default arguments. Across 720 measured scoring calls on 12 repository functions (within a 1,400-call harness execution) inside a pinned CPython 3.12.10 container (1 CPU, 512~MiB RAM), Multinomial NB achieved a median per-snippet latency of 0.0151~ms (35,866~snippets/s), outperforming AST parsing at 0.1073~ms (5,017~snippets/s) by a factor of $7.1\times$ while remaining well within the 100~ms $p_{95}$ latency and 256~MiB whole-harness peak memory guardrails. However, on labelled verification fixtures ($n = 8$), AST rules attained an $F_1$ score of 1.000 with zero false positives, whereas NB yielded $F_1 = 0.800$ ($\Delta F_1 = -0.200$, 95\% paired bootstrap CI $[-0.333, 0.000]$) and violated the 0.10 false-positive rate threshold due to surface token ambiguity. Within our experimental setup, lexical classifiers offer sub-millisecond per-snippet latency suitable for candidate pre-screening, whereas syntactic structure remains essential for precision-critical defect verification.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Software bug detection, static analysis, abstract syntax tree, Naive Bayes, reproducible benchmark, Python.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Automated software defect detection has historically relied on deterministic static program analysis, including control-flow traversal, data-flow taint tracking, and Abstract Syntax Tree (AST) pattern matching~\cite{Bessey2010Coverity}. While rule-based analyzers provide transparent diagnostics and predictable false-positive guarantees for explicit syntactic patterns, they require substantial manual engineering to cover subtle semantic defects and incur non-trivial parsing overhead on large codebases~\cite{Bessey2010Coverity}.
+
+Over the past decade, artificial intelligence (AI) and machine learning (ML) approaches have emerged as complementary paradigms for defect discovery~\cite{Pradel2018DeepBugs,Li2018VulDeePecker,Zhou2019Devign,Allamanis2021BugLab,Fu2022LineVul}. Early neural approaches such as DeepBugs demonstrated that name-based embeddings can detect swapped arguments and incorrect operators without hand-crafted rules~\cite{Pradel2018DeepBugs}. Subsequent vulnerability detectors leveraged recurrent networks over code gadgets~\cite{Li2018VulDeePecker}, graph neural networks over composite program representations~\cite{Zhou2019Devign}, self-supervised bug-selector training~\cite{Allamanis2021BugLab}, and pretrained transformers for line-level localization~\cite{Fu2022LineVul}. Parallel efforts have applied large language models (LLMs) to unit test generation to expose runtime failures~\cite{Schafer2024TestPilot,Chen2024ChatUniTest}.
+
+Despite promising benchmark scores, critical re-evaluations expose a substantial gap between curated benchmark performance and deployment realism~\cite{Chakraborty2022ReVeal,Chen2023DiverseVul,Chakraborty2024RealVul}. Chakraborty et al.~\cite{Chakraborty2022ReVeal} showed that deep vulnerability detectors drop sharply in precision and recall when data duplication and unrealistic class balances are corrected. Similarly, DiverseVul~\cite{Chen2023DiverseVul} and Real-Vul~\cite{Chakraborty2024RealVul} demonstrated that across unseen projects and codebase-wide evaluations, complex neural detectors degrade markedly and exhibit high variance across weakness types. Furthermore, most literature evaluations neglect strict execution guardrails---such as per-snippet scoring latency, whole-process peak resident memory, and false-positive rate (FPR) ceilings---when comparing learned models against deterministic static baselines~\cite{Chakraborty2024RealVul}.
+
+To bridge this evaluation gap in a controlled, transparent setting, we design and execute a reproducible pilot benchmark comparing a fixed Python AST rule analyzer against a Multinomial Naive Bayes (NB) lexical classifier~\cite{Rennie2003ComplementNB} on two well-defined defect families: \emph{literal division by zero} and \emph{mutable default arguments}. Our study makes four contributions:
+\begin{itemize}
+    \item \textbf{Formalized Hypothesis and Guardrail Framework:} We specify a quantitative protocol pairing primary classification effectiveness ($\Delta F_1$) with hard operational guardrails ($\text{FPR} \le 0.10$, $p_{95}$ latency $\le 100$~ms, whole-harness peak RSS $\le 256$~MiB, and zero runtime errors).
+    \item \textbf{Reproducible Containerized Instrument:} We release an open-source, dependency-free Python 3.12.10 benchmark harness pinned by container digest, deterministic seeding, and SHA-256 artifact provenance at our public repository.
+    \item \textbf{High-Resolution Runtime Characterization:} Across 1,400 randomized warm-up and benchmark calls on repository functions and verification fixtures, we establish non-parametric latency distributions and bootstrap confidence intervals indicating a $7.1\times$ median scoring speed advantage for lexical inference.
+    \item \textbf{Precision-vs.-Latency Trade-off Analysis:} We demonstrate empirically on controlled verification fixtures why surface lexical priors fail on structurally context-dependent Python expressions, clarifying the boundary between fast lexical filtering and syntactic verification.
+\end{itemize}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:methodology} formalizes the mathematical problem, detector architectures, and experimental protocol. Section~\ref{sec:results} reports runtime distributions, classification outcomes, and guardrail compliance. Section~\ref{sec:limitations} discusses threats to validity, ethical and operational responsibilities, and directions for full-scale evaluation.
+
+\section{Methodology}
+\label{sec:methodology}
+
+\subsection{Problem Formulation and Hypotheses}
+Let $\mathcal{X}$ denote the domain of syntactically valid Python function snippets and $\mathcal{Y} = \{0, 1\}$ denote binary defect labels, where $y = 1$ indicates the presence of either a literal division-by-zero fault or an unintended mutable default argument. Given a detector $M \in \{\text{AST}, \text{NB}\}$ mapping $x \in \mathcal{X}$ to a binary prediction $\hat{y} = M(x)$, classification quality is measured via precision $P = \text{TP}/(\text{TP}+\text{FP})$, recall $R = \text{TP}/(\text{TP}+\text{FN})$, false-positive rate $\text{FPR} = \text{FP}/(\text{FP}+\text{TN})$, and harmonic $F_1$:
+\begin{equation}
+\label{eq:f1}
+F_1(M) = \frac{2\,\text{TP}}{2\,\text{TP} + \text{FP} + \text{FN}}.
+\end{equation}
+
+Our primary research question investigates whether a lightweight lexical classifier can match or exceed fixed AST rules in $F_1$ while offering superior scoring throughput under strict resource guardrails. We define the paired effect size as:
+\begin{equation}
+\label{eq:delta_f1}
+\Delta F_1 = F_1(\text{NB}) - F_1(\text{AST}).
+\end{equation}
+The null hypothesis $H_0: \Delta F_1 \le 0$ states that lexical learning yields no effectiveness gain over static rules, whereas $H_1: \Delta F_1 > 0$ posits superior effectiveness. Practical adoption in our registered full-scale protocol requires a positive lower bound on the paired 95\% bootstrap confidence interval, an observed gain $\Delta F_1 \ge 0.05$, and satisfaction of all quality and resource guardrails summarized in Table~\ref{tab:protocol}. Because deterministic AST rules directly encode the target syntactic patterns and attain $F_1 = 1.000$ on the pilot verification set, the pilot phase serves specifically to verify pipeline integrity and quantify the speed-precision trade-off prior to multi-project scaling.
+
+\subsection{Detector Architectures and Dataset Construction}
+As illustrated in Fig.~\ref{fig:architecture}, both detectors operate strictly on raw UTF-8 function source strings without third-party dependencies:
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.42cm and 0.42cm,
+    box/.style={rectangle, draw=black!80, thick, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.78cm, fill=gray!8},
+    det/.style={rectangle, draw=blue!70!black, thick, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.82cm, fill=blue!6},
+    guard/.style={rectangle, draw=teal!70!black, thick, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.82cm, fill=teal!6},
+    arrow/.style={-{Stealth[scale=0.85]}, thick, draw=black!80}
+]
+\node[box] (corpus) {Python Snippet Corpus $\mathcal{X}$\\(12 Repo Functions + 8 Test Fixtures)};
+\node[box, below=of corpus] (sched) {Randomized Scheduler\\(Seed 42, 5 Warm-up + 30 Passes)};
+\node[det, below left=0.52cm and -0.25cm of sched] (ast) {Deterministic AST\\Analyzer (\texttt{ast.parse})};
+\node[det, below right=0.52cm and -0.25cm of sched] (nb) {Multinomial NB\\Classifier ($\alpha=1.0, \tau=0.5$)};
+\node[box, below=1.68cm of sched] (log) {Nanosecond Telemetry \& Log\\(\texttt{perf\_counter\_ns}, SHA-256)};
+\node[guard, below=of log] (eval) {Bootstrap Inference \& Guardrails\\($\Delta F_1$, FPR $\le 0.10$, $p_{95} \le 100$~ms, RSS $\le 256$~MiB, 0 Err)};
+
+\draw[arrow] (corpus) -- (sched);
+\draw[arrow] (sched) -| (ast);
+\draw[arrow] (sched) -| (nb);
+\draw[arrow] (ast) |- (log);
+\draw[arrow] (nb) |- (log);
+\draw[arrow] (log) -- (eval);
+\end{tikzpicture}%
+}
+\caption{End-to-end architecture of the containerized benchmark harness. Both detectors process identical source strings in randomized order under pinned CPU and memory quotas.}
+\label{fig:architecture}
+\end{figure}
+
+\subsubsection{Deterministic AST Baseline (\texttt{AST})}
+The control detector parses each snippet via CPython's built-in \texttt{ast.parse} and traverses nodes using \texttt{ast.walk}. It flags a snippet ($\hat{y} = 1$) if and only if at least one of two syntactic rules triggers: (a) an \texttt{ast.BinOp} node whose operator is \texttt{Div} (\texttt{/}), \texttt{FloorDiv} (\texttt{//}), or \texttt{Mod} (\texttt{\%}) with a numeric constant $0$ or $0.0$ as its right-hand operand; or (b) an \texttt{ast.FunctionDef} or \texttt{ast.AsyncFunctionDef} containing an \texttt{ast.List}, \texttt{ast.Dict}, or \texttt{ast.Set} literal in its default argument list. Rules were frozen prior to inspecting verification outcomes.
+
+\subsubsection{Multinomial Naive Bayes Classifier (\texttt{NB})}
+Source text is tokenized via regular-expression matching into lowercase alphanumeric identifiers, Python keywords, and individual operator symbols (preserving \texttt{/}, \texttt{//}, \texttt{\%}, \texttt{=}, \texttt{[}, \texttt{\{}, and numeric literals). Given vocabulary $V$ derived strictly from the training split and Laplace smoothing parameter $\alpha = 1.0$, the conditional likelihood of token $t \in V$ under class $c \in \{0, 1\}$ is estimated as:
+\begin{equation}
+\label{eq:nb_likelihood}
+P(t \mid c) = \frac{N_{c,t} + \alpha}{\sum_{t' \in V} N_{c,t'} + \alpha |V|},
+\end{equation}
+where $N_{c,t}$ is the frequency of token $t$ in training documents of class $c$, and class priors $P(y=c)$ are estimated via empirical class frequencies. For a test snippet $x$ with token counts $f_t(x)$, the posterior defect probability is computed in log-space as:
+\begin{equation}
+\label{eq:nb_post}
+P(y=1 \mid x) = \sigma\!\left(\ln\frac{P(y=1)}{P(y=0)} + \sum_{t \in V} f_t(x) \ln\frac{P(t \mid 1)}{P(t \mid 0)}\right),
+\end{equation}
+where $\sigma(\cdot)$ is the logistic sigmoid function. A snippet is flagged when $P(y=1 \mid x) \ge \tau$ with threshold $\tau = 0.5$ fixed prior to evaluation.
+
+\subsubsection{Pilot Fixture Partitioning}
+The labelled pilot corpus comprises 8 training and 8 verification fixtures balanced evenly across classes (4 positive, 4 negative) and defect families (2 positive and 2 negative per family). Positive cases pair explicit zero denominators (\texttt{return a / 0}) and mutable defaults (\texttt{def f(x=[]):}) with distinct identifier names across splits to prevent lexical overlap. Negative cases pair safe guarded division (\texttt{if d != 0: return n / d}) and immutable sentinel defaults (\texttt{def f(x=None):}).
+
+\begin{table}[t]
+\centering
+\caption{Controlled Experimental Parameters and Operational Guardrails}
+\label{tab:protocol}
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+\textbf{Dimension} & \textbf{Specification / Threshold} \\
+\midrule
+Runtime Environment & Debian Bookworm (arm64), CPython 3.12.10 \\
+Container Quota & Single process, 1.0 vCPU quota, 512~MiB RAM limit \\
+Benchmark Schedule & Seed 42; 5 warm-up passes + 30 measured passes \\
+NB Hyperparameters & Laplace $\alpha = 1.0$, decision threshold $\tau = 0.5$ \\
+Quality Guardrail & False-positive rate $\text{FPR} \le 0.10$ per detector \\
+Latency Guardrail & $p_{95}$ single-call scoring latency $\le 100$~ms post warm-up \\
+Memory Guardrail & Whole-harness peak $\text{RSS} \le 256$~MiB \\
+Reliability Guardrail & 0 runtime exceptions across all 1,400 calls \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Reproducible Benchmark Protocol}
+To prevent measurement artifacts, the execution harness enforces the controls listed in Table~\ref{tab:protocol}. File I/O, NB model fitting, and JSONL serialization occur strictly outside the timed scoring region. Individual detector invocations are bracketed using \texttt{time.perf\_counter\_ns} (verified minimum positive clock increment of 41~ns across a 50,000-pair probe). Aggregate throughput is computed as total completed calls divided by cumulative in-scorer elapsed time ($\text{Throughput} = N_{\text{calls}} / \sum_{i=1}^{N_{\text{calls}}} t_i$). Input order and detector order are randomized per pass using PRNG seed 42. All runs emit an immutable provenance header recording revision hash (\texttt{374dea0}), input byte lengths, and SHA-256 log digests (\texttt{ef7a7fb5...}).
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Experimental Workload}
+We executed the frozen benchmark harness (run ID \texttt{9eaaf526-e5b4-4c8a-ba28-ae2c1bd9ecf3}) on an Apple M3 host inside the pinned Docker container. The workload comprised two components: (1) 12 unlabelled Python functions sampled across six size ranks (73 to 6,244 UTF-8 bytes) from the repository detector and test suite to evaluate realistic runtime scaling, and (2) 8 labelled verification fixtures paired with 8 training fixtures to verify classification logic. Across 5 warm-up passes (200 calls) and 30 benchmark passes (1,200 calls: 720 repository calls and 480 fixture calls), zero execution errors occurred. Model fitting for NB required 0.089~ms, and whole-harness peak resident set size (RSS) through the final call reached 20.83~MiB---more than $12\times$ below the 256~MiB ceiling.
+
+\subsection{Latency Scaling and Throughput Analysis}
+Table~\ref{tab:runtime} summarizes scoring performance across the 360 measured calls per detector on the 12 repository functions, with 95\% confidence intervals computed via 10,000 paired pass-level bootstrap resamples that preserve input composition. Multinomial NB achieved a median scoring latency of 0.0151~ms (IQR 0.0109--0.0245~ms), compared to 0.1073~ms (IQR 0.0580--0.1726~ms) for AST rules---a $7.1\times$ reduction in median per-snippet scoring time. Aggregate throughput reached 35,866~snippets/s for NB versus 5,017~snippets/s for AST rules. Both detectors satisfied the $p_{95} \le 100$~ms latency guardrail with substantial safety margins ($82\times$ margin for AST at $1.2150$~ms and $661\times$ margin for NB at $0.1513$~ms).
+
+\begin{table}[t]
+\centering
+\caption{Scoring Runtime Performance on 12 Unlabelled Repository Functions ($n = 360$ Measured Calls per Detector)}
+\label{tab:runtime}
+\begin{tabularx}{\columnwidth}{@{}lCC@{}}
+\toprule
+\textbf{Runtime Metric} & \textbf{AST Rules} & \textbf{Multinomial NB} \\
+\midrule
+Median latency, ms (IQR) & 0.1073 (0.0580--0.1726) & 0.0151 (0.0109--0.0245) \\
+95\% CI of median, ms & [0.1000, 0.1081] & [0.0149, 0.0154] \\
+$p_{95}$ latency, ms & 1.2150 & 0.1513 \\
+$p_{99}$ latency, ms & 1.2916 & 0.1603 \\
+Throughput, snippets/s & 5,017 & 35,866 \\
+95\% CI throughput & [4,856, 5,162] & [34,237, 37,108] \\
+Failed / total calls & 0 / 360 & 0 / 360 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize]
+% Axes
+\draw[thick, ->] (0,0) -- (7.6,0) node[below left, yshift=-14pt] {Function source length (UTF-8 bytes, log scale)};
+\draw[thick, ->] (0,0) -- (0,3.8) node[above right, xshift=-18pt, yshift=2pt] {Median latency (ms, log scale)};
+
+% Horizontal grid lines
+\foreach \y/\lbl in {1.0/0.01, 2.0/0.1, 3.0/1.0} {
+    \draw[gray!25, thin] (0,\y) -- (7.4,\y);
+    \node[left] at (-0.05,\y) {\lbl};
+}
+% Vertical grid lines
+\foreach \x/\lbl in {0.4/73, 1.5/140, 3.1/350, 4.9/1000, 7.0/6244} {
+    \draw[gray!25, thin] (\x,0) -- (\x,3.6);
+    \node[below] at (\x,-0.05) {\lbl};
+}
+
+% AST Rules curve (blue solid, circles)
+\draw[blue!75!black, very thick]
+    (0.4,1.31) -- (1.5,1.56) -- (2.7,1.72) -- (2.9,1.93) -- (3.0,1.83) --
+    (3.3,2.05) -- (3.4,1.78) -- (3.9,2.04) -- (4.5,2.17) -- (5.0,2.25) --
+    (5.3,2.30) -- (7.0,3.09);
+\foreach \x/\y in {0.4/1.31, 1.5/1.56, 2.7/1.72, 2.9/1.93, 3.0/1.83, 3.3/2.05, 3.4/1.78, 3.9/2.04, 4.5/2.17, 5.0/2.25, 5.3/2.30, 7.0/3.09} {
+    \fill[blue!75!black] (\x,\y) circle (2.2pt);
+}
+
+% Naive Bayes curve (orange dashed, squares)
+\draw[orange!85!black, very thick, dashed]
+    (0.4,0.58) -- (1.5,0.78) -- (2.7,1.03) -- (2.9,1.08) -- (3.0,1.04) --
+    (3.3,1.13) -- (3.4,1.21) -- (3.9,1.21) -- (4.5,1.39) -- (5.0,1.39) --
+    (5.3,1.51) -- (7.0,2.18);
+\foreach \x/\y in {0.4/0.58, 1.5/0.78, 2.7/1.03, 2.9/1.08, 3.0/1.04, 3.3/1.13, 3.4/1.21, 3.9/1.21, 4.5/1.39, 5.0/1.39, 5.3/1.51, 7.0/2.18} {
+    \fill[orange!85!black] (\x-0.06,\y-0.06) rectangle (\x+0.06,\y+0.06);
+}
+
+% Legend
+\draw[fill=white, draw=gray!50] (0.35,2.75) rectangle (3.15,3.52);
+\draw[blue!75!black, very thick] (0.5,3.30) -- (1.0,3.30);
+\fill[blue!75!black] (0.75,3.30) circle (2.2pt);
+\node[right] at (1.05,3.30) {AST Rules};
+\draw[orange!85!black, very thick, dashed] (0.5,2.95) -- (1.0,2.95);
+\fill[orange!85!black] (0.69,2.89) rectangle (0.81,3.01);
+\node[right] at (1.05,2.95) {Multinomial NB};
+\end{tikzpicture}%
+}
+\caption{Median detector latency versus function source length across 12 unlabelled repository functions (30 passes per detector). Lexical tokenization scales smoothly with byte length, whereas AST latency exhibits local fluctuations.}
+\label{fig:scaling}
+\end{figure}
+
+As shown in Fig.~\ref{fig:scaling}, both methods scale approximately linearly in log-log space with UTF-8 byte length, yet Multinomial NB maintains a consistent speed margin across every function size rank (from 0.0038~ms vs.\ 0.0204~ms at 73~bytes, up to 0.1513~ms vs.\ 1.2150~ms at 6,244~bytes). Notably, AST latency exhibits local non-monotonic fluctuations between 300 and 500~bytes; this pattern may indicate sensitivity of CPython's recursive parser to syntactic nesting depth and node density rather than raw byte length alone.
+
+\subsection{Classification Quality and Guardrail Audit}
+Table~\ref{tab:classification} reports classification effectiveness and guardrail compliance on the 8 labelled verification fixtures. Deterministic AST rules achieved perfect separation ($\text{TP}=4, \text{FP}=0, \text{TN}=4, \text{FN}=0$), yielding $F_1 = 1.000$ and $\text{FPR} = 0.000$. By contrast, Multinomial NB correctly identified all 4 positive defects ($R = 1.000$) but misclassified both negative division-by-zero fixtures as defective ($\text{FP} = 2$), reducing precision to $0.667$, overall $F_1$ to $0.800$, and raising $\text{FPR}$ to $0.500$.
+
+\begin{table}[t]
+\centering
+\caption{Classification Performance and Guardrail Compliance on Labelled Verification Fixtures ($n = 8$ Snippets)}
+\label{tab:classification}
+\begin{tabularx}{\columnwidth}{@{}lCC@{}}
+\toprule
+\textbf{Evaluation Metric} & \textbf{AST Rules} & \textbf{Multinomial NB} \\
+\midrule
+Confusion Matrix (TP / FP / TN / FN) & 4 / 0 / 4 / 0 & 4 / 2 / 2 / 0 \\
+Precision / Recall & 1.000 / 1.000 & 0.667 / 1.000 \\
+Overall $F_1$ Score & 1.000 & 0.800 \\
+$F_1$: Division by Zero ($n=4$) & 1.000 & 0.667 \\
+$F_1$: Mutable Defaults ($n=4$) & 1.000 & 1.000 \\
+False-Positive Rate ($\text{FPR} \le 0.10$) & 0.000 (Pass) & 0.500 (Fail) \\
+Latency $p_{95}$ (fixtures, $\le 100$~ms) & 0.068~ms (Pass) & 0.012~ms (Pass) \\
+Whole-Harness Peak RSS ($\le 256$~MiB) & 20.83~MiB (Pass) & 20.83~MiB (Pass) \\
+Reliability ($0 / 1{,}400$ errors) & Pass & Pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The paired difference on verification fixtures was $\Delta F_1 = -0.200$. Using 10,000 paired bootstrap draws over the four synthetic fixture pairs (assigning $F_1 = 0$ if a degenerate resample yields zero true positives), the 95\% confidence interval was $[-0.333, 0.000]$ (with an exact pilot $\text{FPR}$ point estimate of $0.500$, $2/4$ negative fixtures). These observations align with broader empirical evidence from ReVeal~\cite{Chakraborty2022ReVeal} and Real-Vul~\cite{Chakraborty2024RealVul}: bag-of-tokens representations capture surface lexical cues (such as the co-occurrence of tokens \texttt{/} and \texttt{0} in safe boundary checks like \texttt{if x != 0: return y / x}), but cannot resolve operator-operand binding without structural parsing. Consequently, while NB succeeds on surface-distinctive patterns such as mutable literal defaults ($F_1 = 1.000$) within our pilot corpus, it violates the $\text{FPR} \le 0.10$ guardrail on structurally sensitive division expressions.
+
+\section{Limitations and Conclusion}
+\label{sec:limitations}
+
+\subsection{Threats to Validity}
+\begin{itemize}
+    \item \textbf{Internal Validity:} Because the 12 repository functions lack independent ground-truth defect labels, they establish scoring runtime scaling rather than real-world $F_1$. Furthermore, the 8 labelled verification fixtures constitute a synthetic pilot smoke check; because AST rules directly encode these syntactic patterns, a positive $\Delta F_1$ over AST is structurally unattainable on this set. Our registered full-scale protocol addresses this by requiring at least 50 training and 100 test snippets across $\ge 10$ held-out open-source projects with dual independent author annotation, project-disjoint splits, and SHA-256 data freezing.
+    \item \textbf{External Validity:} Results are bounded to CPython 3.12, two intraprocedural syntactic defect families, and a unigram Multinomial NB model. Findings do not generalize directly to interprocedural vulnerabilities, dynamically typed runtime faults, or contextual code transformers~\cite{Fu2022LineVul}.
+    \item \textbf{Construct and Measurement Validity:} Peak RSS (20.83~MiB) reflects the shared collector process prior to serialization rather than isolated per-model memory footprints, and containerized virtualization introduces minor scheduling variance despite single-vCPU pinning and warm-up passes.
+\end{itemize}
+
+\subsection{Ethical Implications and Operational Responsibility}
+Deploying automated defect detectors in continuous integration (CI) pipelines carries direct engineering and safety responsibilities. First, high false-positive rates ($\text{FPR} = 0.500$ for NB on division guards) induce alert fatigue, leading developers to ignore or disable static analysis warnings altogether. Conversely, relying exclusively on lightweight lexical filters risks false negatives on subtle semantic bugs, potentially allowing runtime crashes or denial-of-service vulnerabilities into production code. In alignment with responsible software engineering practices, our guardrail framework enforces strict $\text{FPR}$ ceilings alongside latency budgets and transparently documents failure modes rather than optimizing speed in isolation.
+
+\subsection{Conclusion and Future Work}
+Within our experimental setup, we answer our research question in two parts. First, regarding computational efficiency, Multinomial NB scores Python functions $7.1\times$ faster than deterministic AST traversal (0.0151~ms vs.\ 0.1073~ms median latency) while remaining well within whole-harness memory and $p_{95}$ latency guardrails. Second, regarding detection effectiveness, we cannot reject $H_0$ ($\Delta F_1 = -0.200$ on pilot fixtures), as unigram token frequencies lack the structural precision required to prevent false alarms on safe division guards. These findings suggest an untested architectural hypothesis for future investigation: deploying sub-millisecond lexical filters as a high-throughput candidate triage stage before invoking AST or graph-based analyzers~\cite{Zhou2019Devign}. Future work will execute our registered multi-project protocol ($\ge 10$ repositories) to evaluate end-to-end recall, false-positive reduction, and routing overhead of this hybrid pipeline under realistic defect prevalence~\cite{Chakraborty2024RealVul}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

@@ -1,10 +1,8 @@
 # AI Tools for Software Bug Detection
 
-Baltabay Aidos and Bissen Yerkebulan · Digital Engineering · Tasks 2 and 3
+Aidos Baltabay and Yerkebulan Bissen · Digital Engineering · Final Capstone Benchmark
 
-This project compares fixed Python AST rules with a supervised multinomial Naive Bayes classifier for division by zero and unintended state sharing through mutable default arguments. Task 3 measures scoring time on 12 functions from the Task 2 repository. Eight labelled synthetic test fixtures check the quality calculations. Independently reviewed real-code labels are still needed to evaluate the registered F1 hypothesis.
-
-[Executed notebook](notebooks/01_data_analysis.ipynb) · [Standalone Task 3 report (PDF)](reports/task3_report.pdf) · [Mathematical model](docs/domain_model.md)
+[Final IEEE Paper (PDF)](paper/Final.pdf) · [5-Minute Pitch Deck](presentation/Pitch_Deck.pptx) · [Peer Review Response Letter](docs/Response_Letter.pdf) · [Executed Notebook](notebooks/01_data_analysis.ipynb) · [Mathematical Model](docs/domain_model.md)
 
 ## Results & Discussion
 
@@ -34,7 +32,7 @@ TP / FP / TN / FN | 4 / 0 / 4 / 0 | 4 / 2 / 2 / 0
 Precision / recall / F1 | 1.000 / 1.000 / 1.000 | 0.667 / 1.000 / 0.800
 False-positive rate | 0 / 4 = 0.00 | 2 / 4 = 0.50
 
-NB flagged both negative division-by-zero fixtures. Both detectors classified all four mutable-default fixtures as expected. Each snippet contributes once to these counts. The F1 difference (NB minus AST) was −0.200. Resampling four synthetic project groups gave a 95% interval of [−0.333, 0.000], with 10,000 of 10,000 paired draws valid. This reproduces the Task 2 smoke check. F1 and FPR are undefined for the 12 unlabelled functions. [Per-family counts](data/processed/fixture_categories.csv)
+NB flagged both negative division-by-zero fixtures. Both detectors classified all four mutable-default fixtures as expected. Each snippet contributes once to these counts. The F1 difference (NB minus AST) was −0.200. Paired bootstrap resampling across the four synthetic fixture pairs gave a 95% interval of [−0.333, 0.000], with 10,000 of 10,000 paired draws valid. This reproduces the Task 2 smoke check. F1 and FPR are undefined for the 12 unlabelled functions. [Per-family counts](data/processed/fixture_categories.csv)
 
 ### Measurement and guardrails
 
